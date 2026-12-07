@@ -100,7 +100,7 @@ def _new_moon_day(k: int, tz_hours: float = 7.0) -> int:
     t2 = t * t
     t3 = t2 * t
     dr = math.pi / 180.0
-    jde = 2415020.075 + 29.53058868 * k + 0.0001178 * t2 - 0.000000155 * t3
+    jde = 2415020.75933 + 29.53058868 * k + 0.0001178 * t2 - 0.000000155 * t3
     jde += 0.00033 * math.sin((166.56 + 132.87 * t - 0.009173 * t2) * dr)
     m = 359.2242 + 29.10535608 * k - 0.0000333 * t2 - 0.00000347 * t3
     m_prime = 306.0253 + 385.81691806 * k + 0.0107306 * t2 + 0.00001236 * t3
@@ -189,9 +189,32 @@ def solar_to_lunar_vi(dt: datetime, tz_hours: float = 7.0) -> tuple[int, int, in
     return lunar_day, int(lunar_month), int(lunar_year), is_leap
 
 
+HOANG_DAO_BY_CHI: dict[int, str] = {
+    0: "Dần (3-5h), Mão (5-7h), Thìn (7-9h), Tỵ (9-11h), Thân (15-17h), Dậu (17-19h)",
+    1: "Tý (23-1h), Dần (3-5h), Mão (5-7h), Ngọ (11-13h), Thân (15-17h), Tuất (19-21h)",
+    2: "Tý (23-1h), Sửu (1-3h), Thìn (7-9h), Tỵ (9-11h), Mùi (13-15h), Tuất (19-21h)",
+    3: "Tý (23-1h), Dần (3-5h), Mão (5-7h), Ngọ (11-13h), Mùi (13-15h), Dậu (17-19h)",
+    4: "Dần (3-5h), Thìn (7-9h), Tỵ (9-11h), Thân (15-17h), Dậu (17-19h), Hợi (21-23h)",
+    5: "Sửu (1-3h), Thìn (7-9h), Ngọ (11-13h), Mùi (13-15h), Tuất (19-21h), Hợi (21-23h)",
+}
+
+
 def lunar_can_chi_year(lunar_year: int) -> str:
     """Return Vietnamese Can-Chi name of a lunar year."""
     return f"{CAN_VI[(lunar_year + 6) % 10]} {CHI_VI[(lunar_year + 8) % 12]}"
+
+
+def day_can_chi(dt: datetime) -> str:
+    """Return Vietnamese Can-Chi name of a solar day (e.g. 'Ngày Ất Mão')."""
+    jdn = _jd_from_date(dt.day, dt.month, dt.year)
+    return f"Ngày {CAN_VI[(jdn + 9) % 10]} {CHI_VI[(jdn + 1) % 12]}"
+
+
+def hoang_dao_hours(dt: datetime) -> str:
+    """Return auspicious hours (Giờ Hoàng Đạo) for the given day."""
+    jdn = _jd_from_date(dt.day, dt.month, dt.year)
+    chi_idx = (jdn + 1) % 12
+    return HOANG_DAO_BY_CHI[chi_idx % 6]
 
 
 def get_local_now() -> datetime:
@@ -265,8 +288,11 @@ def load_fonts() -> dict[str, ImageFont.FreeTypeFont]:
         "cond": ImageFont.truetype(sans_bold, 20),
         "body": ImageFont.truetype(sans_reg, 19),
         "body_bold": ImageFont.truetype(sans_bold, 19),
+        "header_date": ImageFont.truetype(sans_bold, 17),
         "meta": ImageFont.truetype(sans_reg, 16),
         "meta_bold": ImageFont.truetype(sans_bold, 16),
+        "small": ImageFont.truetype(sans_reg, 15),
+        "small_bold": ImageFont.truetype(sans_bold, 15),
         "headline_featured": ImageFont.truetype(serif_bold, 30),
         "headline": ImageFont.truetype(serif_bold, 25),
         "summary": ImageFont.truetype(sans_reg, 19),
@@ -698,28 +724,54 @@ def render_dashboard(
     lx = left_edge + 22
     rx = split_x - 22
 
-    # Header địa điểm + ngày dương lịch + badge Âm lịch (thay cho HÔM NAY)
-    draw_pin_icon(draw, lx + 10, w_top + 32)
-    draw.text((lx + 30, w_top + 16), CITY_NAME.upper(), font=fonts["city"], fill=BLACK)
-    date_sub = f"{WEEKDAYS_FULL_VI[now.weekday()]}, {now.strftime('%d/%m/%Y')}"
-    draw.text((lx, w_top + 56), date_sub, font=fonts["body"], fill=DARK_GRAY)
-
-    l_day, l_month, l_year, l_leap = solar_to_lunar_vi(now)
+    # Header: Dòng 1 = Thứ, ngày/tháng dương lịch | Tên ngày âm lịch & ngày/tháng ÂL
+    #         Dòng 2 = Giờ Hoàng đạo trong ngày
+    l_day, l_month, _l_year, l_leap = solar_to_lunar_vi(now)
     leap_tag = "N" if l_leap else ""
-    badge_txt = f"ÂL: {l_day:02d}/{l_month:02d}{leap_tag}"
-    bw, _ = text_size(draw, badge_txt, fonts["badge"])
-    draw_badge(draw, rx - (bw + 24), w_top + 18, badge_txt, fonts["badge"], filled=False)
+    solar_part = f"{WEEKDAYS_FULL_VI[now.weekday()]}, {now.strftime('%d/%m')}"
+    lunar_part = f"{day_can_chi(now)} • {l_day:02d}/{l_month:02d}{leap_tag} ÂL"
 
-    lunar_year_txt = f"Năm {lunar_can_chi_year(l_year)}"
-    lyw, _ = text_size(draw, lunar_year_txt, fonts["meta"])
-    draw.text((rx - lyw, w_top + 58), lunar_year_txt, font=fonts["meta"], fill=DARK_GRAY)
+    draw.text((lx, w_top + 18), solar_part, font=fonts["header_date"], fill=BLACK)
+    sw, _ = text_size(draw, solar_part, fonts["header_date"])
+    sep_x = lx + sw + 10
+    draw.text((sep_x, w_top + 17), "|", font=fonts["header_date"], fill=MID_GRAY)
+    draw.text((sep_x + 14, w_top + 18), lunar_part, font=fonts["header_date"], fill=BLACK)
 
-    draw.line((lx, w_top + 96, rx, w_top + 96), fill=MID_GRAY, width=2)
+    hd_prefix = "Giờ Hoàng đạo: "
+    hd_text = hoang_dao_hours(now)
+    hd_prefix_w, _ = text_size(draw, hd_prefix, fonts["small_bold"])
+    header_w = rx - lx
+    first_line_words: list[str] = []
+    rest_words: list[str] = []
+    hd_words = hd_text.split(", ")
+    for idx_w, chunk in enumerate(hd_words):
+        part = f"{chunk}," if idx_w < len(hd_words) - 1 else chunk
+        cand = " ".join(first_line_words + [part])
+        if not rest_words and (hd_prefix_w + text_size(draw, cand, fonts["small"])[0]) <= header_w:
+            first_line_words.append(part)
+        else:
+            rest_words.append(part)
+
+    draw.text((lx, w_top + 50), hd_prefix, font=fonts["small_bold"], fill=BLACK)
+    draw.text(
+        (lx + hd_prefix_w, w_top + 50),
+        " ".join(first_line_words),
+        font=fonts["small"],
+        fill=DARK_GRAY,
+    )
+    if rest_words:
+        draw.text(
+            (lx, w_top + 72),
+            " ".join(rest_words),
+            font=fonts["small"],
+            fill=DARK_GRAY,
+        )
+
+    draw.line((lx, w_top + 100, rx, w_top + 100), fill=MID_GRAY, width=2)
 
     # Giữa: Icon lớn + Nhiệt độ + Mô tả & Cao/Thấp
     current = weather.get("current", {})
     temp = round(current.get("temperature_2m", 0))
-    feels = round(current.get("apparent_temperature", temp))
     humidity = round(current.get("relative_humidity_2m", 0))
     wind = round(current.get("wind_speed_10m", 0))
     wmo = int(current.get("weather_code", 1))
@@ -734,25 +786,25 @@ def render_dashboard(
     today_hi = round(d_max[0]) if d_max else temp
     today_lo = round(d_min[0]) if d_min else temp
 
-    mid_y = w_top + 196
-    draw_weather_icon(draw, lx + 58, mid_y, size=112, wmo_code=wmo)
+    mid_y = w_top + 202
+    draw_weather_icon(draw, lx + 58, mid_y, size=110, wmo_code=wmo)
 
     temp_num = f"{temp}"
     num_w, _ = text_size(draw, temp_num, fonts["hero_num"])
     temp_x = lx + 132
-    draw.text((temp_x, w_top + 138), temp_num, font=fonts["hero_num"], fill=BLACK)
-    draw.text((temp_x + num_w + 2, w_top + 148), "°C", font=fonts["hero_unit"], fill=BLACK)
+    draw.text((temp_x, w_top + 144), temp_num, font=fonts["hero_num"], fill=BLACK)
+    draw.text((temp_x + num_w + 2, w_top + 154), "°C", font=fonts["hero_unit"], fill=BLACK)
 
     # Cột mô tả ngắn bên phải nhiệt độ
     cond_x = temp_x + num_w + 56
     cond_w = rx - cond_x
     cond_lines = wrap_text_by_width(draw, desc, fonts["cond"], cond_w, max_lines=2)
-    cy_cond = w_top + 144 if len(cond_lines) > 1 else w_top + 156
+    cy_cond = w_top + 150 if len(cond_lines) > 1 else w_top + 162
     for cl in cond_lines:
         draw.text((cond_x, cy_cond), cl, font=fonts["cond"], fill=BLACK)
         cy_cond += 26
 
-    line_y = max(cy_cond + 8, w_top + 204)
+    line_y = max(cy_cond + 8, w_top + 210)
     draw.line((cond_x, line_y, rx, line_y), fill=LIGHT_GRAY, width=2)
     draw.text(
         (cond_x, line_y + 10),
@@ -784,16 +836,12 @@ def render_dashboard(
     rlx = split_x + 22
     rrx = right_edge - 22
 
-    draw.text((rlx, w_top + 22), "DỰ BÁO 5 NGÀY TỚI", font=fonts["sub_header"], fill=BLACK)
-    feels_txt = f"CẢM GIÁC THỰC: {feels}°C"
-    fw, _ = text_size(draw, feels_txt, fonts["meta"])
-    draw.text((rrx - fw, w_top + 25), feels_txt, font=fonts["meta"], fill=DARK_GRAY)
+    draw.text((rlx, w_top + 20), "DỰ BÁO 5 NGÀY TỚI", font=fonts["sub_header"], fill=BLACK)
+    draw.line((rlx, w_top + 58, rrx, w_top + 58), fill=MID_GRAY, width=2)
 
-    draw.line((rlx, w_top + 64, rrx, w_top + 64), fill=MID_GRAY, width=2)
-
-    # Bảng 5 cột dự báo
-    grid_top = w_top + 82
-    grid_bottom = w_bottom - 22
+    # Bảng 5 cột dự báo: Icon -> Khoảng nhiệt độ -> Thứ/ngày -> Ngày âm lịch
+    grid_top = w_top + 74
+    grid_bottom = w_bottom - 20
     draw.rectangle((rlx, grid_top, rrx, grid_bottom), outline=BLACK, width=2)
 
     start_day_idx = 1 if len(d_times) >= 6 else 0
@@ -811,26 +859,36 @@ def render_dashboard(
         dt_obj = datetime.strptime(d_times[d_i], "%Y-%m-%d")
         wday_lbl = WEEKDAYS_SHORT_VI[dt_obj.weekday()]
         date_lbl = dt_obj.strftime("%d/%m")
+        ld_i, lm_i, _ly_i, lleap_i = solar_to_lunar_vi(dt_obj)
+        lunar_lbl = f"ÂL: {ld_i:02d}/{lm_i:02d}{'N' if lleap_i else ''}"
         d_code = int(d_codes[d_i]) if d_i < len(d_codes) else 2
         hi = round(d_max[d_i]) if d_i < len(d_max) else temp
         lo = round(d_min[d_i]) if d_i < len(d_min) else temp
 
-        ww, _ = text_size(draw, wday_lbl, fonts["meta_bold"])
-        draw.text((cx - ww // 2, grid_top + 14), wday_lbl, font=fonts["meta_bold"], fill=BLACK)
-        dw, _ = text_size(draw, date_lbl, fonts["meta"])
-        draw.text((cx - dw // 2, grid_top + 38), date_lbl, font=fonts["meta"], fill=DARK_GRAY)
+        # 1. Icon thời tiết
+        draw_weather_icon(draw, cx, grid_top + 50, size=56, wmo_code=d_code)
 
-        draw_weather_icon(draw, cx, grid_top + 124, size=54, wmo_code=d_code)
-
-        draw.line((cx - 32, grid_bottom - 56, cx + 32, grid_bottom - 56), fill=LIGHT_GRAY, width=2)
-
+        # 2. Khoảng nhiệt độ
         hi_str = f"{hi}°"
         lo_str = f" / {lo}°"
         hi_w, _ = text_size(draw, hi_str, fonts["body_bold"])
         lo_w, _ = text_size(draw, lo_str, fonts["meta"])
         tx = cx - (hi_w + lo_w) // 2
-        draw.text((tx, grid_bottom - 40), hi_str, font=fonts["body_bold"], fill=BLACK)
-        draw.text((tx + hi_w, grid_bottom - 38), lo_str, font=fonts["meta"], fill=DARK_GRAY)
+        draw.text((tx, grid_top + 98), hi_str, font=fonts["body_bold"], fill=BLACK)
+        draw.text((tx + hi_w, grid_top + 100), lo_str, font=fonts["meta"], fill=DARK_GRAY)
+
+        # Đường kẻ ngắn ngăn cách
+        draw.line((cx - 30, grid_top + 138, cx + 30, grid_top + 138), fill=LIGHT_GRAY, width=2)
+
+        # 3. Thứ / ngày dương lịch
+        ww, _ = text_size(draw, wday_lbl, fonts["meta_bold"])
+        draw.text((cx - ww // 2, grid_top + 154), wday_lbl, font=fonts["meta_bold"], fill=BLACK)
+        dw, _ = text_size(draw, date_lbl, fonts["meta"])
+        draw.text((cx - dw // 2, grid_top + 178), date_lbl, font=fonts["meta"], fill=DARK_GRAY)
+
+        # 4. Ngày âm lịch
+        lw_day, _ = text_size(draw, lunar_lbl, fonts["small_bold"])
+        draw.text((cx - lw_day // 2, grid_top + 212), lunar_lbl, font=fonts["small_bold"], fill=DARK_GRAY)
 
     # ========================================================================
     # PHẦN 2: KHUNG BẢNG TIN RSS DƯỚI CÙNG
