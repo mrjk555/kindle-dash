@@ -1,5 +1,12 @@
 {
   "items": [
-     {"name": "Kindle Dashboard", "action": "/mnt/us/dashboard/start.sh"}
+    {
+      "name": "Start Kindle Dashboard",
+      "action": "/mnt/us/dashboard/start.sh"
+    },
+    {
+      "name": "Stop Kindle Dashboard",
+      "action": "/mnt/us/dashboard/stop.sh"
+    }
   ]
 }
