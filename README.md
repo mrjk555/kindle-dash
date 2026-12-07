@@ -1,48 +1,30 @@
-# Kindle Paperwhite 3 Dashboard (Thời tiết + Newsfeed)
+# Kindle Paperwhite 3 Dashboard (Thời tiết + Âm lịch + Newsfeed)
 
-Mẫu dự án tạo ảnh dashboard **`1072 × 1448`** (grayscale PNG) cho **Kindle Paperwhite 3** theo kiến trúc không cần server tại nhà (**GitHub Actions + GitHub Pages / Cloudflare Worker**).
+Repo này tùy biến [pascalw/kindle-dash](https://github.com/pascalw/kindle-dash) cho **Kindle Paperwhite 3 (`1072 × 1448`)** tại Việt Nam:
 
-## Cấu trúc thư mục
+- **Cloud Renderer (miễn phí trên GitHub Actions + GitHub Pages):** `render_dashboard.py` chạy mỗi 30 phút để lấy thời tiết + AQI (Open-Meteo), tính ngày Âm lịch + Giờ Hoàng Đạo (UTC+7), tổng hợp tin tức từ các nguồn RSS và xuất ra `dashboard.png` (`1072 × 1448`).
+- **Kindle Client (`src/` + `KUAL/kindle-dash/`):** Dùng sẵn `next-wakeup` và `xh` của `kindle-dash`, ưu tiên `fbink` trên PW3, tự động đồng bộ ảnh từ `https://mrjk555.github.io/kindle-dash/dashboard.png` theo múi giờ `Asia/Ho_Chi_Minh`.
 
-- `render_dashboard.py`: Script Python (`Pillow`) lấy dữ liệu thời tiết từ **Open-Meteo** và tin tức từ **RSS** (mặc định VnExpress, Tuổi Trẻ, Hacker News), xuất ra ảnh `output/dashboard.png` đúng chuẩn `1072 × 1448`.
-- `.github/workflows/render.yml`: Workflow GitHub Actions tự động chạy mỗi 30 phút và xuất ảnh lên nhánh `gh-pages` (hoặc đẩy sang Cloudflare KV).
-- `cloudflare/worker.js`: Mã nguồn mẫu nếu bạn muốn phát ảnh qua Cloudflare Worker + KV (tương thích tốt cả HTTP lẫn HTTPS).
-- `kindle/dash.sh`: Script mẫu phía Kindle PW3 (đã jailbreak + cài `FBInk`) để tải ảnh và vẽ lên màn hình.
+## Cấu trúc các file chính
 
-## 1. Test nhanh trên máy tính Windows/Mac/Linux
+- `render_dashboard.py`: Script Python (`Pillow`) render layout báo giấy E-ink.
+- `requirements.txt`: Thư viện Python (`pillow>=10.0.0`).
+- `.github/workflows/render.yml`: Workflow tự động render mỗi 30 phút và đẩy lên nhánh `gh-pages`.
+- `.github/workflows/ci.yml`: Kiểm tra syntax shell script trong `src/`.
+- `src/local/fetch-dashboard.sh`: Tải `dashboard.png` từ GitHub Pages của bạn.
+- `src/local/env.sh`: Cấu hình múi giờ `Asia/Ho_Chi_Minh` và lịch tải `5,35 * * * *`.
+- `src/dash.sh`, `src/stop.sh`: Vòng lặp cập nhật hỗ trợ cả `fbink` lẫn `eips`, không tắt framework đọc sách mặc định trừ khi bật `STOP_FRAMEWORK=true`.
+- `KUAL/kindle-dash/menu.json`: Menu KUAL gồm cả nút **Start** và **Stop** Dashboard.
 
-1. Cài Python 3.10+ và cài thư viện:
-   ```bash
-   pip install -r requirements.txt
-   ```
-2. Chạy thử lấy dữ liệu thật (cần mạng):
-   ```bash
-   python render_dashboard.py
-   ```
-   Hoặc chạy chế độ dữ liệu mẫu offline:
-   ```bash
-   python render_dashboard.py --mock
-   ```
-3. Mở file `output/dashboard.png` để kiểm tra bố cục, font chữ tiếng Việt và cỡ chữ.
+## Dọn dẹp các file cũ từ bản fork (khuyến nghị)
 
-## 2. Tùy chỉnh nội dung & giao diện
+Trên repo `mrjk555/kindle-dash`, bạn có thể xóa các file thừa không dùng tới:
+- `render.yml` (ở thư mục gốc — giữ lại `.github/workflows/render.yml`).
+- `docs/screenshotter/` (tool chụp ảnh web cũ).
+- `example/photo.jpg`, `example/example.png`.
 
-Mở file `render_dashboard.py` và sửa phần cấu hình ở đầu file:
-- `CITY_NAME`, `LATITUDE`, `LONGITUDE`: Đổi địa điểm dự báo thời tiết (ví dụ TP.HCM: `10.8231`, `106.6297`).
-- `RSS_FEEDS`: Thêm/bớt nguồn RSS báo Việt Nam hoặc quốc tế.
-- `MAX_NEWS_ITEMS`: Số lượng tin tức hiển thị tối đa.
-- Font chữ: Mặc định tự tìm font trong `./fonts/`, font hệ thống Windows (`Segoe UI` / `Arial`), hoặc `Noto Sans` trên Linux. Bạn có thể bỏ file `.ttf` yêu thích vào thư mục `fonts/` (đặt tên `NotoSans-Regular.ttf` và `NotoSans-Bold.ttf`).
+## Cách tùy chỉnh nhanh
 
-## 3. Triển khai miễn phí không cần server riêng
-
-### Cách dễ nhất: GitHub Actions + GitHub Pages
-1. Tạo repository mới trên GitHub và push toàn bộ thư mục này lên.
-2. Vào **Settings → Actions → General**, bật **Read and write permissions** cho `Workflow permissions`.
-3. Chạy thử workflow trong tab **Actions → Render Kindle PW3 Dashboard → Run workflow**.
-4. Sau khi workflow chạy xong, vào **Settings → Pages**, chọn nguồn là nhánh **`gh-pages`** (thư mục `/ (root)`).
-5. Ảnh của bạn sẽ luôn được cập nhật tự động tại địa chỉ:
-   `https://<tên-github-của-bạn>.github.io/<tên-repo>/dashboard.png`
-
-### Cách qua Cloudflare Worker + KV (hỗ trợ HTTP nếu cần)
-1. Tạo 1 KV Namespace trên Cloudflare, upload code `cloudflare/worker.js` vào Worker và bind `DASHBOARD_KV`.
-2. Thêm các secret `CF_ACCOUNT_ID`, `CF_KV_NAMESPACE_ID`, `CF_API_TOKEN` và biến `USE_CLOUDFLARE_KV = true` trong GitHub Repo Settings, rồi bỏ comment bước Cloudflare KV trong `.github/workflows/render.yml`.
+- **Đổi thành phố thời tiết:** Sửa `DASH_CITY`, `DASH_LAT`, `DASH_LON` trong `.github/workflows/render.yml` (và giá trị mặc định trong `render_dashboard.py`).
+- **Đổi nguồn tin RSS:** Sửa danh sách `RSS_FEEDS` ở đầu `render_dashboard.py`.
+- **Xem ảnh kết quả:** `https://mrjk555.github.io/kindle-dash/dashboard.png` (hoặc mở file `dashboard.png` trên nhánh `gh-pages`).

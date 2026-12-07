@@ -199,11 +199,6 @@ HOANG_DAO_BY_CHI: dict[int, str] = {
 }
 
 
-def lunar_can_chi_year(lunar_year: int) -> str:
-    """Return Vietnamese Can-Chi name of a lunar year."""
-    return f"{CAN_VI[(lunar_year + 6) % 10]} {CHI_VI[(lunar_year + 8) % 12]}"
-
-
 def day_can_chi(dt: datetime) -> str:
     """Return Vietnamese Can-Chi name of a solar day (e.g. 'Ngày Ất Mão')."""
     jdn = _jd_from_date(dt.day, dt.month, dt.year)
@@ -400,11 +395,12 @@ def format_relative_vi(pub_dt: datetime, now: datetime) -> str:
 
 
 def fetch_rss_items(now: datetime) -> list[dict[str, Any]]:
-    """Fetch, deduplicate, and sort news items from configured RSS feeds."""
-    items: list[dict[str, Any]] = []
+    """Fetch, deduplicate, and balance news items across all configured RSS feeds."""
+    per_feed: list[list[dict[str, Any]]] = []
     seen_titles: set[str] = set()
 
     for source_name, default_cat, feed_url in RSS_FEEDS:
+        feed_items: list[dict[str, Any]] = []
         try:
             raw_xml = fetch_url_bytes(feed_url)
             root = ET.fromstring(raw_xml)
@@ -422,7 +418,7 @@ def fetch_rss_items(now: datetime) -> list[dict[str, Any]]:
             if len(cat) > 28:
                 cat = cat[:25].rstrip() + "..."
             desc = strip_html(node.findtext("description") or "")
-            items.append(
+            feed_items.append(
                 {
                     "source": source_name.upper(),
                     "category": cat,
@@ -446,7 +442,7 @@ def fetch_rss_items(now: datetime) -> list[dict[str, Any]]:
             )
             pub_dt = parse_pubdate(raw_dt)
             desc = strip_html(entry.findtext(f"{atom_ns}summary") or "")
-            items.append(
+            feed_items.append(
                 {
                     "source": source_name.upper(),
                     "category": default_cat,
@@ -457,8 +453,27 @@ def fetch_rss_items(now: datetime) -> list[dict[str, Any]]:
                 }
             )
 
-    items.sort(key=lambda x: x["dt"], reverse=True)
-    return items[:MAX_NEWS_ITEMS]
+        if feed_items:
+            feed_items.sort(key=lambda x: x["dt"], reverse=True)
+            per_feed.append(feed_items)
+
+    # Lấy xen kẽ từng nguồn (round-robin) để đa dạng chủ đề, sau đó xếp tin mới nhất lên TIÊU ĐIỂM
+    selected: list[dict[str, Any]] = []
+    round_idx = 0
+    while len(selected) < MAX_NEWS_ITEMS:
+        added = False
+        for bucket in per_feed:
+            if round_idx < len(bucket):
+                selected.append(bucket[round_idx])
+                added = True
+                if len(selected) >= MAX_NEWS_ITEMS:
+                    break
+        if not added:
+            break
+        round_idx += 1
+
+    selected.sort(key=lambda x: x["dt"], reverse=True)
+    return selected
 
 
 def get_mock_data() -> tuple[dict[str, Any], int, list[dict[str, Any]]]:
@@ -564,19 +579,6 @@ def wrap_text_by_width(
         lines[-1] = last + "..."
 
     return lines
-
-
-def draw_pin_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int) -> None:
-    """Draw a clean vector location pin icon."""
-    r = 9
-    draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=BLACK, width=2)
-    draw.polygon(
-        [(cx - 7, cy + 5), (cx + 7, cy + 5), (cx, cy + 16)],
-        fill=WHITE,
-        outline=BLACK,
-    )
-    draw.line((cx - 6, cy + 5, cx + 6, cy + 5), fill=WHITE, width=2)
-    draw.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), fill=BLACK)
 
 
 def draw_weather_icon(
