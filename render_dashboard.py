@@ -14,7 +14,6 @@ import json
 import math
 import os
 import re
-import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -66,22 +65,13 @@ WMO_DESCRIPTIONS_VI: dict[int, str] = {
     51: "Mưa phùn nhẹ",
     53: "Mưa phùn vừa",
     55: "Mưa phùn dày",
-    56: "Mưa phùn băng nhẹ",
-    57: "Mưa phùn băng dày",
     61: "Mưa nhỏ",
     63: "Mưa vừa",
     65: "Mưa to",
-    66: "Mưa băng nhẹ",
-    67: "Mưa băng lớn",
     71: "Tuyết nhẹ",
-    73: "Tuyết vừa",
-    75: "Tuyết dày",
-    77: "Hạt tuyết",
     80: "Mưa rào nhẹ",
     81: "Mưa rào vừa",
     82: "Mưa rào lớn",
-    85: "Mưa tuyết nhẹ",
-    86: "Mưa tuyết lớn",
     95: "Có mưa dông",
     96: "Dông, mưa đá",
     99: "Dông mạnh",
@@ -89,33 +79,119 @@ WMO_DESCRIPTIONS_VI: dict[int, str] = {
 
 WEEKDAYS_FULL_VI = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
 WEEKDAYS_SHORT_VI = ["THỨ 2", "THỨ 3", "THỨ 4", "THỨ 5", "THỨ 6", "THỨ 7", "CHỦ NHẬT"]
+CAN_VI = ["Giáp", "Ất", "Bính", "Đinh", "Mậu", "Kỷ", "Canh", "Tân", "Nhâm", "Quý"]
+CHI_VI = ["Tý", "Sửu", "Dần", "Mão", "Thìn", "Tỵ", "Ngọ", "Mùi", "Thân", "Dậu", "Tuất", "Hợi"]
 
 
-def safe_round(value: Any, default: int = 0) -> int:
-    """Safely convert and round a numeric value that may be None."""
-    if value is None:
-        return default
-    try:
-        return round(float(value))
-    except (TypeError, ValueError):
-        return default
+def _jd_from_date(dd: int, mm: int, yy: int) -> int:
+    """Calculate Julian Day Number from Gregorian date."""
+    a = (14 - mm) // 12
+    y = yy + 4800 - a
+    m = mm + 12 * a - 3
+    jd = dd + (153 * m + 2) // 5 + 365 * y + y // 4 - y // 100 + y // 400 - 32045
+    if jd < 2299161:
+        jd = dd + (153 * m + 2) // 5 + 365 * y + y // 4 - 32083
+    return jd
 
 
-def safe_int(value: Any, default: int = 0) -> int:
-    """Safely convert a value to int, returning default when None/invalid."""
-    if value is None:
-        return default
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+def _new_moon_day(k: int, tz_hours: float = 7.0) -> int:
+    """Compute Julian day number of the k-th new moon (Ho Ngoc Duc algorithm)."""
+    t = k / 1236.85
+    t2 = t * t
+    t3 = t2 * t
+    dr = math.pi / 180.0
+    jde = 2415020.075 + 29.53058868 * k + 0.0001178 * t2 - 0.000000155 * t3
+    jde += 0.00033 * math.sin((166.56 + 132.87 * t - 0.009173 * t2) * dr)
+    m = 359.2242 + 29.10535608 * k - 0.0000333 * t2 - 0.00000347 * t3
+    m_prime = 306.0253 + 385.81691806 * k + 0.0107306 * t2 + 0.00001236 * t3
+    f = 21.2964 + 390.67050646 * k - 0.0016528 * t2 - 0.00000239 * t3
+    c1 = (0.1734 - 0.000393 * t) * math.sin(m * dr) + 0.0021 * math.sin(2 * m * dr)
+    c1 -= 0.4068 * math.sin(m_prime * dr) + 0.0161 * math.sin(2 * m_prime * dr)
+    c1 -= 0.0004 * math.sin(3 * m_prime * dr)
+    c1 += 0.0104 * math.sin(2 * f * dr) - 0.0051 * math.sin((m + m_prime) * dr)
+    c1 -= 0.0074 * math.sin((m - m_prime) * dr) + 0.0004 * math.sin((2 * f + m) * dr)
+    c1 -= 0.0004 * math.sin((2 * f - m) * dr) - 0.0006 * math.sin((2 * f + m_prime) * dr)
+    c1 += 0.0010 * math.sin((2 * f - m_prime) * dr) + 0.0005 * math.sin((m + 2 * m_prime) * dr)
+    dt = (0.001 + 0.00084 * t) if t < -11 else (-0.00013 + 0.000071 * t)
+    return math.floor(jde + c1 - dt + 0.5 + tz_hours / 24.0)
 
 
-def safe_list_get(seq: list[Any], idx: int, default: Any = None) -> Any:
-    """Return seq[idx] when in bounds and not None, otherwise default."""
-    if 0 <= idx < len(seq) and seq[idx] is not None:
-        return seq[idx]
-    return default
+def _sun_longitude(jdn: int, tz_hours: float = 7.0) -> int:
+    """Compute Sun longitude sector (0..11) at given Julian day number."""
+    t = (jdn - 2451545.0 - tz_hours / 24.0) / 36525.0
+    t2 = t * t
+    dr = math.pi / 180.0
+    l0 = 280.46646 + 36000.76983 * t + 0.0003032 * t2
+    m = 357.52911 + 35999.05029 * t - 0.0001537 * t2
+    c = (1.914602 - 0.004817 * t - 0.000014 * t2) * math.sin(m * dr)
+    c += (0.019993 - 0.000101 * t) * math.sin(2 * m * dr) + 0.000289 * math.sin(3 * m * dr)
+    lon = (l0 + c) % 360.0
+    return math.floor(lon / 30.0)
+
+
+def _lunar_month_11(yy: int, tz_hours: float = 7.0) -> int:
+    """Find Julian day number of the 11th lunar month start."""
+    off = _jd_from_date(31, 12, yy) - 2415021
+    k = math.floor(off / 29.530588853)
+    nm = _new_moon_day(k, tz_hours)
+    if _sun_longitude(nm, tz_hours) >= 9:
+        nm = _new_moon_day(k - 1, tz_hours)
+    return nm
+
+
+def _leap_month_offset(a11: int, tz_hours: float = 7.0) -> int:
+    """Find leap month offset after lunar month 11."""
+    k = math.floor((a11 - 2415021.076998695) / 29.530588853 + 0.5)
+    last_long = -1
+    for i in range(14):
+        nm = _new_moon_day(k + i, tz_hours)
+        sun_long = _sun_longitude(nm, tz_hours)
+        if sun_long == last_long:
+            return i
+        last_long = sun_long
+    return 0
+
+
+def solar_to_lunar_vi(dt: datetime, tz_hours: float = 7.0) -> tuple[int, int, int, bool]:
+    """Convert Gregorian datetime to Vietnamese lunar date (day, month, year, is_leap)."""
+    day_num = _jd_from_date(dt.day, dt.month, dt.year)
+    k = math.floor((day_num - 2415021.076998695) / 29.530588853)
+    month_start = _new_moon_day(k + 1, tz_hours)
+    if month_start > day_num:
+        month_start = _new_moon_day(k, tz_hours)
+
+    a11 = _lunar_month_11(dt.year, tz_hours)
+    b11 = a11
+    if a11 >= month_start:
+        lunar_year = dt.year
+        a11 = _lunar_month_11(dt.year - 1, tz_hours)
+    else:
+        lunar_year = dt.year + 1
+        b11 = _lunar_month_11(dt.year + 1, tz_hours)
+
+    lunar_day = int(day_num - month_start + 1)
+    diff = math.floor((month_start - a11) / 29)
+    is_leap = False
+    lunar_month = diff + 11
+
+    if b11 - a11 > 365:
+        leap_diff = _leap_month_offset(a11, tz_hours)
+        if diff >= leap_diff:
+            lunar_month = diff + 10
+            if diff == leap_diff:
+                is_leap = True
+
+    if lunar_month > 12:
+        lunar_month -= 12
+    if lunar_month >= 11 and diff < 4:
+        lunar_year -= 1
+
+    return lunar_day, int(lunar_month), int(lunar_year), is_leap
+
+
+def lunar_can_chi_year(lunar_year: int) -> str:
+    """Return Vietnamese Can-Chi name of a lunar year."""
+    return f"{CAN_VI[(lunar_year + 6) % 10]} {CHI_VI[(lunar_year + 8) % 12]}"
 
 
 def get_local_now() -> datetime:
@@ -180,8 +256,8 @@ def load_fonts() -> dict[str, ImageFont.FreeTypeFont]:
     sans_reg, sans_bold, serif_bold = find_fonts()
     return {
         "city": ImageFont.truetype(sans_bold, 30),
-        "hero_num": ImageFont.truetype(sans_bold, 82),
-        "hero_unit": ImageFont.truetype(sans_bold, 30),
+        "hero_num": ImageFont.truetype(sans_bold, 86),
+        "hero_unit": ImageFont.truetype(sans_bold, 32),
         "section": ImageFont.truetype(sans_bold, 25),
         "sub_header": ImageFont.truetype(sans_bold, 21),
         "badge": ImageFont.truetype(sans_bold, 15),
@@ -191,9 +267,9 @@ def load_fonts() -> dict[str, ImageFont.FreeTypeFont]:
         "body_bold": ImageFont.truetype(sans_bold, 19),
         "meta": ImageFont.truetype(sans_reg, 16),
         "meta_bold": ImageFont.truetype(sans_bold, 16),
-        "headline_featured": ImageFont.truetype(serif_bold, 29),
-        "headline": ImageFont.truetype(serif_bold, 24),
-        "summary": ImageFont.truetype(sans_reg, 18),
+        "headline_featured": ImageFont.truetype(serif_bold, 30),
+        "headline": ImageFont.truetype(serif_bold, 25),
+        "summary": ImageFont.truetype(sans_reg, 19),
         "footer": ImageFont.truetype(sans_bold, 15),
     }
 
@@ -214,14 +290,13 @@ def fetch_url_bytes(url: str) -> bytes:
 
 def fetch_weather_and_aqi() -> tuple[dict[str, Any], int | None]:
     """Fetch weather forecast and US AQI from Open-Meteo (keyless)."""
-    tz_param = urllib.parse.quote(TIMEZONE_NAME, safe="")
     weather_url = (
         f"https://api.open-meteo.com/v1/forecast"
         f"?latitude={LATITUDE}&longitude={LONGITUDE}"
         f"&current=temperature_2m,relative_humidity_2m,apparent_temperature,"
         f"weather_code,wind_speed_10m"
         f"&daily=weather_code,temperature_2m_max,temperature_2m_min"
-        f"&timezone={tz_param}&forecast_days=6"
+        f"&timezone={TIMEZONE_NAME}&forecast_days=6"
     )
     weather = json.loads(fetch_url_bytes(weather_url).decode("utf-8"))
 
@@ -232,7 +307,7 @@ def fetch_weather_and_aqi() -> tuple[dict[str, Any], int | None]:
             f"?latitude={LATITUDE}&longitude={LONGITUDE}&current=us_aqi"
         )
         aqi_data = json.loads(fetch_url_bytes(aqi_url).decode("utf-8"))
-        raw_aqi = (aqi_data.get("current") or {}).get("us_aqi")
+        raw_aqi = aqi_data.get("current", {}).get("us_aqi")
         if raw_aqi is not None:
             aqi_val = round(float(raw_aqi))
     except Exception as exc:
@@ -299,10 +374,9 @@ def format_relative_vi(pub_dt: datetime, now: datetime) -> str:
 
 
 def fetch_rss_items(now: datetime) -> list[dict[str, Any]]:
-    """Fetch, deduplicate, balance across feeds, and sort news items."""
-    feed_buckets: list[list[dict[str, Any]]] = []
+    """Fetch, deduplicate, and sort news items from configured RSS feeds."""
+    items: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
-    atom_ns = "{http://www.w3.org/2005/Atom}"
 
     for source_name, default_cat, feed_url in RSS_FEEDS:
         try:
@@ -311,8 +385,6 @@ def fetch_rss_items(now: datetime) -> list[dict[str, Any]]:
         except Exception as exc:
             print(f"[WARN] Không đọc được RSS '{source_name}': {exc}")
             continue
-
-        bucket: list[dict[str, Any]] = []
 
         for node in root.findall(".//item")[:6]:
             title = strip_html(node.findtext("title") or "")
@@ -324,7 +396,7 @@ def fetch_rss_items(now: datetime) -> list[dict[str, Any]]:
             if len(cat) > 28:
                 cat = cat[:25].rstrip() + "..."
             desc = strip_html(node.findtext("description") or "")
-            bucket.append(
+            items.append(
                 {
                     "source": source_name.upper(),
                     "category": cat,
@@ -335,6 +407,7 @@ def fetch_rss_items(now: datetime) -> list[dict[str, Any]]:
                 }
             )
 
+        atom_ns = "{http://www.w3.org/2005/Atom}"
         for entry in root.findall(f".//{atom_ns}entry")[:6]:
             title = strip_html(entry.findtext(f"{atom_ns}title") or "")
             if not title or title.lower() in seen_titles:
@@ -347,7 +420,7 @@ def fetch_rss_items(now: datetime) -> list[dict[str, Any]]:
             )
             pub_dt = parse_pubdate(raw_dt)
             desc = strip_html(entry.findtext(f"{atom_ns}summary") or "")
-            bucket.append(
+            items.append(
                 {
                     "source": source_name.upper(),
                     "category": default_cat,
@@ -358,29 +431,8 @@ def fetch_rss_items(now: datetime) -> list[dict[str, Any]]:
                 }
             )
 
-        if bucket:
-            bucket.sort(key=lambda x: x["dt"], reverse=True)
-            feed_buckets.append(bucket)
-
-    # Round-robin across feeds first so every category gets represented,
-    # then fill remaining slots with the newest articles overall.
-    selected: list[dict[str, Any]] = []
-    if feed_buckets:
-        depth = 0
-        while len(selected) < MAX_NEWS_ITEMS:
-            added_in_round = False
-            for bucket in feed_buckets:
-                if depth < len(bucket):
-                    selected.append(bucket[depth])
-                    added_in_round = True
-                    if len(selected) == MAX_NEWS_ITEMS:
-                        break
-            if not added_in_round:
-                break
-            depth += 1
-
-    selected.sort(key=lambda x: x["dt"], reverse=True)
-    return selected
+    items.sort(key=lambda x: x["dt"], reverse=True)
+    return items[:MAX_NEWS_ITEMS]
 
 
 def get_mock_data() -> tuple[dict[str, Any], int, list[dict[str, Any]]]:
@@ -449,23 +501,6 @@ def text_size(
     return int(bbox[2] - bbox[0]), int(bbox[3] - bbox[1])
 
 
-def truncate_text(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.FreeTypeFont,
-    max_width: int,
-) -> str:
-    """Clip a single-line string with ellipsis if it exceeds max_width."""
-    if max_width <= 0:
-        return ""
-    if text_size(draw, text, font)[0] <= max_width:
-        return text
-    trimmed = text
-    while trimmed and text_size(draw, trimmed + "...", font)[0] > max_width:
-        trimmed = trimmed[:-1].rstrip()
-    return (trimmed + "...") if trimmed else ""
-
-
 def wrap_text_by_width(
     draw: ImageDraw.ImageDraw,
     text: str,
@@ -474,8 +509,6 @@ def wrap_text_by_width(
     max_lines: int,
 ) -> list[str]:
     """Wrap proportional text accurately by pixel width."""
-    if max_lines <= 0 or max_width <= 0:
-        return []
     words = text.split()
     if not words:
         return []
@@ -489,21 +522,20 @@ def wrap_text_by_width(
         if text_size(draw, candidate, font)[0] <= max_width:
             current = candidate
         else:
-            lines.append(truncate_text(draw, current, font, max_width))
+            lines.append(current)
             current = word
             if len(lines) == max_lines:
                 truncated = idx < len(words)
                 break
     else:
         if len(lines) < max_lines:
-            lines.append(truncate_text(draw, current, font, max_width))
+            lines.append(current)
 
     if truncated and lines:
         last = lines[-1]
-        if not last.endswith("..."):
-            while last and text_size(draw, last + "...", font)[0] > max_width:
-                last = last[:-1].rstrip()
-            lines[-1] = last + "..."
+        while last and text_size(draw, last + "...", font)[0] > max_width:
+            last = last[:-1].rstrip()
+        lines[-1] = last + "..."
 
     return lines
 
@@ -516,9 +548,8 @@ def draw_pin_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int) -> None:
         [(cx - 7, cy + 5), (cx + 7, cy + 5), (cx, cy + 16)],
         fill=WHITE,
         outline=BLACK,
-        width=2,
     )
-    draw.line((cx - 5, cy + 5, cx + 5, cy + 5), fill=WHITE, width=3)
+    draw.line((cx - 6, cy + 5, cx + 6, cy + 5), fill=WHITE, width=2)
     draw.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), fill=BLACK)
 
 
@@ -552,6 +583,7 @@ def draw_weather_icon(
         body_bot = top + h + h // 3
         radius = max(4, h // 2)
 
+        # 1. Thân đáy đám mây
         draw.rounded_rectangle(
             (left, body_top, left + w, body_bot),
             radius=radius,
@@ -559,6 +591,7 @@ def draw_weather_icon(
             outline=BLACK,
             width=line_w,
         )
+        # 2. Hai bầu mây phía trên
         draw.ellipse(
             (ox - c1_r - int(w * 0.08), top - c1_r // 2, ox + c1_r - int(w * 0.08), top + int(c1_r * 1.5)),
             fill=WHITE,
@@ -571,18 +604,15 @@ def draw_weather_icon(
             outline=BLACK,
             width=line_w,
         )
+        # 3. Tô trắng phần bên trong thân để nối liền nét thành 1 đám mây sạch
         draw.rounded_rectangle(
             (left + line_w, body_top + line_w, left + w - line_w, body_bot - line_w),
             radius=max(2, radius - line_w),
             fill=WHITE,
         )
         draw.ellipse(
-            (
-                ox - c1_r - int(w * 0.08) + line_w,
-                top - c1_r // 2 + line_w,
-                ox + c1_r - int(w * 0.08) - line_w,
-                top + int(c1_r * 1.5) - line_w,
-            ),
+            (ox - c1_r - int(w * 0.08) + line_w, top - c1_r // 2 + line_w,
+             ox + c1_r - int(w * 0.08) - line_w, top + int(c1_r * 1.5) - line_w),
             fill=WHITE,
         )
 
@@ -600,20 +630,6 @@ def draw_weather_icon(
                     fill=DARK_GRAY,
                     width=line_w,
                 )
-    elif wmo_code in (71, 73, 75, 77, 85, 86):
-        draw_cloud(cx, cy - int(size * 0.08), scale=0.92)
-        dot_r = max(2, line_w)
-        for dx, dy in (
-            (-int(size * 0.18), int(size * 0.24)),
-            (0, int(size * 0.28)),
-            (int(size * 0.18), int(size * 0.24)),
-            (-int(size * 0.09), int(size * 0.38)),
-            (int(size * 0.09), int(size * 0.38)),
-        ):
-            draw.ellipse(
-                (cx + dx - dot_r, cy + dy - dot_r, cx + dx + dot_r, cy + dy + dot_r),
-                fill=BLACK,
-            )
     elif wmo_code in (95, 96, 99):
         draw_cloud(cx, cy - int(size * 0.08), scale=0.9)
         bolt = [
@@ -641,21 +657,16 @@ def draw_badge(
     pad_x: int = 12,
     pad_y: int = 6,
 ) -> int:
-    """Draw a crisp rectangular badge using exact text bbox centering."""
-    bbox = draw.textbbox((0, 0), text, font=font)
-    tw = int(bbox[2] - bbox[0])
-    th = int(bbox[3] - bbox[1])
+    """Draw a crisp rectangular badge and return its right x coordinate."""
+    tw, th = text_size(draw, text, font)
     box_w = tw + pad_x * 2
-    box_h = th + pad_y * 2
-    text_x = x + pad_x - int(bbox[0])
-    text_y = y + pad_y - int(bbox[1])
-
+    box_h = th + pad_y * 2 + 2
     if filled:
         draw.rectangle((x, y, x + box_w, y + box_h), fill=BLACK)
-        draw.text((text_x, text_y), text, font=font, fill=WHITE)
+        draw.text((x + pad_x, y + pad_y - 1), text, font=font, fill=WHITE)
     else:
         draw.rectangle((x, y, x + box_w, y + box_h), fill=WHITE, outline=BLACK, width=2)
-        draw.text((text_x, text_y), text, font=font, fill=BLACK)
+        draw.text((x + pad_x, y + pad_y - 1), text, font=font, fill=BLACK)
     return x + box_w
 
 
@@ -687,51 +698,54 @@ def render_dashboard(
     lx = left_edge + 22
     rx = split_x - 22
 
-    # Badge HÔM NAY vẽ trước để tính chính xác khoảng trống cho tên thành phố
-    badge_txt = "HÔM NAY"
-    bw, _ = text_size(draw, badge_txt, fonts["badge"])
-    badge_x = rx - (bw + 24)
-    draw_badge(draw, badge_x, w_top + 20, badge_txt, fonts["badge"], filled=False)
-
+    # Header địa điểm + ngày dương lịch + badge Âm lịch (thay cho HÔM NAY)
     draw_pin_icon(draw, lx + 10, w_top + 32)
-    city_label = truncate_text(draw, CITY_NAME.upper(), fonts["city"], badge_x - (lx + 30) - 12)
-    draw.text((lx + 30, w_top + 16), city_label, font=fonts["city"], fill=BLACK)
+    draw.text((lx + 30, w_top + 16), CITY_NAME.upper(), font=fonts["city"], fill=BLACK)
     date_sub = f"{WEEKDAYS_FULL_VI[now.weekday()]}, {now.strftime('%d/%m/%Y')}"
     draw.text((lx, w_top + 56), date_sub, font=fonts["body"], fill=DARK_GRAY)
+
+    l_day, l_month, l_year, l_leap = solar_to_lunar_vi(now)
+    leap_tag = "N" if l_leap else ""
+    badge_txt = f"ÂL: {l_day:02d}/{l_month:02d}{leap_tag}"
+    bw, _ = text_size(draw, badge_txt, fonts["badge"])
+    draw_badge(draw, rx - (bw + 24), w_top + 18, badge_txt, fonts["badge"], filled=False)
+
+    lunar_year_txt = f"Năm {lunar_can_chi_year(l_year)}"
+    lyw, _ = text_size(draw, lunar_year_txt, fonts["meta"])
+    draw.text((rx - lyw, w_top + 58), lunar_year_txt, font=fonts["meta"], fill=DARK_GRAY)
 
     draw.line((lx, w_top + 96, rx, w_top + 96), fill=MID_GRAY, width=2)
 
     # Giữa: Icon lớn + Nhiệt độ + Mô tả & Cao/Thấp
-    current = weather.get("current") or {}
-    temp = safe_round(current.get("temperature_2m"), 0)
-    feels = safe_round(current.get("apparent_temperature"), temp)
-    humidity = safe_round(current.get("relative_humidity_2m"), 0)
-    wind = safe_round(current.get("wind_speed_10m"), 0)
-    wmo = safe_int(current.get("weather_code"), 1)
+    current = weather.get("current", {})
+    temp = round(current.get("temperature_2m", 0))
+    feels = round(current.get("apparent_temperature", temp))
+    humidity = round(current.get("relative_humidity_2m", 0))
+    wind = round(current.get("wind_speed_10m", 0))
+    wmo = int(current.get("weather_code", 1))
     desc = WMO_DESCRIPTIONS_VI.get(wmo, "Nhiều mây")
 
-    daily = weather.get("daily") or {}
-    d_times = daily.get("time") or []
-    d_max = daily.get("temperature_2m_max") or []
-    d_min = daily.get("temperature_2m_min") or []
-    d_codes = daily.get("weather_code") or []
+    daily = weather.get("daily", {})
+    d_times = daily.get("time", [])
+    d_max = daily.get("temperature_2m_max", [])
+    d_min = daily.get("temperature_2m_min", [])
+    d_codes = daily.get("weather_code", [])
 
-    today_hi = safe_round(safe_list_get(d_max, 0), temp)
-    today_lo = safe_round(safe_list_get(d_min, 0), temp)
+    today_hi = round(d_max[0]) if d_max else temp
+    today_lo = round(d_min[0]) if d_min else temp
 
     mid_y = w_top + 196
-    draw_weather_icon(draw, lx + 52, mid_y, size=104, wmo_code=wmo)
+    draw_weather_icon(draw, lx + 58, mid_y, size=112, wmo_code=wmo)
 
     temp_num = f"{temp}"
     num_w, _ = text_size(draw, temp_num, fonts["hero_num"])
-    unit_w, _ = text_size(draw, "°C", fonts["hero_unit"])
-    temp_x = lx + 116
-    draw.text((temp_x, w_top + 140), temp_num, font=fonts["hero_num"], fill=BLACK)
-    draw.text((temp_x + num_w + 2, w_top + 150), "°C", font=fonts["hero_unit"], fill=BLACK)
+    temp_x = lx + 132
+    draw.text((temp_x, w_top + 138), temp_num, font=fonts["hero_num"], fill=BLACK)
+    draw.text((temp_x + num_w + 2, w_top + 148), "°C", font=fonts["hero_unit"], fill=BLACK)
 
     # Cột mô tả ngắn bên phải nhiệt độ
-    cond_x = temp_x + num_w + unit_w + 14
-    cond_w = max(80, rx - cond_x)
+    cond_x = temp_x + num_w + 56
+    cond_w = rx - cond_x
     cond_lines = wrap_text_by_width(draw, desc, fonts["cond"], cond_w, max_lines=2)
     cy_cond = w_top + 144 if len(cond_lines) > 1 else w_top + 156
     for cl in cond_lines:
@@ -740,41 +754,31 @@ def render_dashboard(
 
     line_y = max(cy_cond + 8, w_top + 204)
     draw.line((cond_x, line_y, rx, line_y), fill=LIGHT_GRAY, width=2)
-    hilo_txt = f"C: {today_hi}° / T: {today_lo}°"
-    if text_size(draw, hilo_txt, fonts["meta_bold"])[0] > cond_w:
-        hilo_txt = f"C:{today_hi}° T:{today_lo}°"
     draw.text(
         (cond_x, line_y + 10),
-        truncate_text(draw, hilo_txt, fonts["meta_bold"], cond_w),
+        f"C: {today_hi}° / T: {today_lo}°",
         font=fonts["meta_bold"],
         fill=DARK_GRAY,
     )
 
-    # Thanh thông số đáy cột trái: Độ ẩm | Gió | AQI (chia tỷ lệ rộng hơn cho AQI)
+    # Thanh thông số đáy cột trái: Độ ẩm | Gió | AQI
     bot_line_y = w_bottom - 52
     draw.line((lx, bot_line_y, rx, bot_line_y), fill=MID_GRAY, width=2)
     metrics_y = bot_line_y + 16
-    total_m_w = rx - lx
-    col_widths = [int(total_m_w * 0.29), int(total_m_w * 0.31)]
-    col_widths.append(total_m_w - sum(col_widths))
-
+    col_span = (rx - lx) // 3
     metrics = [
         ("Độ ẩm: ", f"{humidity}%"),
         ("Gió: ", f"{wind} km/h"),
         ("AQI: ", aqi_label_vi(aqi_val)),
     ]
-    cur_col_x = lx
-    for i, ((label, val), cw) in enumerate(zip(metrics, col_widths)):
-        pad_left = 0 if i == 0 else 8
-        mx = cur_col_x + pad_left
-        avail_w = cw - pad_left - 4
+    for i, (label, val) in enumerate(metrics):
+        mx = lx + i * col_span + (0 if i == 0 else 10)
         lw, _ = text_size(draw, label, fonts["meta"])
-        val_clipped = truncate_text(draw, val, fonts["meta_bold"], max(20, avail_w - lw))
         draw.text((mx, metrics_y), label, font=fonts["meta"], fill=DARK_GRAY)
-        draw.text((mx + lw, metrics_y), val_clipped, font=fonts["meta_bold"], fill=BLACK)
+        draw.text((mx + lw, metrics_y), val, font=fonts["meta_bold"], fill=BLACK)
         if i > 0:
-            draw.line((cur_col_x, metrics_y - 2, cur_col_x, metrics_y + 22), fill=LIGHT_GRAY, width=2)
-        cur_col_x += cw
+            sep_x = lx + i * col_span - 2
+            draw.line((sep_x, metrics_y - 2, sep_x, metrics_y + 22), fill=LIGHT_GRAY, width=2)
 
     # --- CỘT PHẢI: DỰ BÁO 5 NGÀY TỚI ---
     rlx = split_x + 22
@@ -807,9 +811,9 @@ def render_dashboard(
         dt_obj = datetime.strptime(d_times[d_i], "%Y-%m-%d")
         wday_lbl = WEEKDAYS_SHORT_VI[dt_obj.weekday()]
         date_lbl = dt_obj.strftime("%d/%m")
-        d_code = safe_int(safe_list_get(d_codes, d_i, 2), 2)
-        hi = safe_round(safe_list_get(d_max, d_i), temp)
-        lo = safe_round(safe_list_get(d_min, d_i), temp)
+        d_code = int(d_codes[d_i]) if d_i < len(d_codes) else 2
+        hi = round(d_max[d_i]) if d_i < len(d_max) else temp
+        lo = round(d_min[d_i]) if d_i < len(d_min) else temp
 
         ww, _ = text_size(draw, wday_lbl, fonts["meta_bold"])
         draw.text((cx - ww // 2, grid_top + 14), wday_lbl, font=fonts["meta_bold"], fill=BLACK)
@@ -840,7 +844,7 @@ def render_dashboard(
     news_w = nrx - nx
 
     # Header khung tin tức
-    head_y = n_top + 22
+    head_y = n_top + 24
     badge_end_x = draw_badge(draw, nx, head_y + 2, "BẢN TIN", fonts["badge"], filled=True)
     draw.text((badge_end_x + 14, head_y - 1), "TIN TỨC TRONG NGÀY", font=fonts["section"], fill=BLACK)
 
@@ -848,13 +852,13 @@ def render_dashboard(
     uw, _ = text_size(draw, upd_str, fonts["meta"])
     draw.text((nrx - uw, head_y + 6), upd_str, font=fonts["meta"], fill=DARK_GRAY)
 
-    header_sep_y = n_top + 70
+    header_sep_y = n_top + 74
     draw.line((nx, header_sep_y, nrx, header_sep_y), fill=BLACK, width=3)
 
     # Danh sách bài viết (1 bài tiêu điểm + tối đa 4 bài tiếp theo)
-    footer_sep_y = n_bottom - 50
-    curr_y = header_sep_y + 16
-    max_news_y = footer_sep_y - 12
+    footer_sep_y = n_bottom - 54
+    curr_y = header_sep_y + 20
+    max_news_y = footer_sep_y - 14
 
     if not news_items:
         draw.text(
@@ -865,59 +869,52 @@ def render_dashboard(
         )
     else:
         for idx, item in enumerate(news_items):
-            if curr_y > max_news_y - 95:
+            if curr_y > max_news_y - 110:
                 break
 
             if idx > 0:
                 draw.line((nx, curr_y, nrx, curr_y), fill=LIGHT_GRAY, width=2)
-                curr_y += 14
+                curr_y += 16
 
             # Dòng meta: Badge TIÊU ĐIỂM (item đầu) + Chuyên mục | Nguồn • Thời gian
+            meta_x = nx
+            if idx == 0:
+                meta_x = draw_badge(
+                    draw, nx, curr_y - 2, "TIÊU ĐIỂM", fonts["badge_sm"], filled=True, pad_x=10, pad_y=4
+                ) + 12
+
+            draw.text((meta_x, curr_y), item["category"], font=fonts["meta_bold"], fill=DARK_GRAY)
+
             right_meta = f"{item['source']} • {item['rel_time']}"
             rmw, _ = text_size(draw, right_meta, fonts["meta_bold"])
             draw.text((nrx - rmw, curr_y), right_meta, font=fonts["meta_bold"], fill=DARK_GRAY)
-
-            meta_x = nx
-            if idx == 0:
-                meta_x = (
-                    draw_badge(
-                        draw, nx, curr_y - 2, "TIÊU ĐIỂM", fonts["badge_sm"], filled=True, pad_x=10, pad_y=4
-                    )
-                    + 12
-                )
-
-            cat_max_w = max(60, (nrx - rmw - 16) - meta_x)
-            cat_text = truncate_text(draw, item["category"], fonts["meta_bold"], cat_max_w)
-            draw.text((meta_x, curr_y), cat_text, font=fonts["meta_bold"], fill=DARK_GRAY)
-            curr_y += 28 if idx == 0 else 26
+            curr_y += 30
 
             # Tiêu đề (Serif đậm)
             h_font = fonts["headline_featured"] if idx == 0 else fonts["headline"]
-            h_step = 36 if idx == 0 else 31
+            h_step = 38 if idx == 0 else 32
             title_lines = wrap_text_by_width(draw, item["title"], h_font, news_w, max_lines=2)
             for tline in title_lines:
-                if curr_y + h_step > max_news_y:
-                    break
                 draw.text((nx, curr_y), tline, font=h_font, fill=BLACK)
                 curr_y += h_step
 
             # Tóm tắt (Sans-serif thường, tối đa 2 dòng)
-            if item.get("summary") and curr_y + 28 < max_news_y:
+            if item.get("summary") and curr_y + 52 < max_news_y:
                 curr_y += 4
                 sum_lines = wrap_text_by_width(
                     draw, item["summary"], fonts["summary"], news_w, max_lines=2
                 )
                 for sline in sum_lines:
-                    if curr_y + 24 > max_news_y:
+                    if curr_y + 26 > max_news_y:
                         break
                     draw.text((nx, curr_y), sline, font=fonts["summary"], fill=DARK_GRAY)
-                    curr_y += 24
+                    curr_y += 26
 
-            curr_y += 12
+            curr_y += 16
 
     # Footer trong khung tin tức
     draw.line((nx, footer_sep_y, nrx, footer_sep_y), fill=BLACK, width=2)
-    fy = footer_sep_y + 16
+    fy = footer_sep_y + 18
     left_footer = f"CHẾ ĐỘ E-INK ({WIDTH}×{HEIGHT})   •   NGUỒN TIN TỔNG HỢP RSS"
     right_footer = "OPEN-METEO AQI & RSS   •   TRANG 1 / 1"
     draw.text((nx, fy), left_footer, font=fonts["footer"], fill=DARK_GRAY)
