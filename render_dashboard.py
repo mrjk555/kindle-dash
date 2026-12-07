@@ -729,7 +729,7 @@ def render_dashboard(
     l_day, l_month, _l_year, l_leap = solar_to_lunar_vi(now)
     leap_tag = "N" if l_leap else ""
     solar_part = f"{WEEKDAYS_FULL_VI[now.weekday()]}, {now.strftime('%d/%m')}"
-    lunar_part = f"{day_can_chi(now)} • {l_day:02d}/{l_month:02d}{leap_tag} ÂL"
+    lunar_part = f"{day_can_chi(now)} • {l_day:02d}/{l_month:02d}{leap_tag}"
 
     draw.text((lx, w_top + 18), solar_part, font=fonts["header_date"], fill=BLACK)
     sw, _ = text_size(draw, solar_part, fonts["header_date"])
@@ -860,7 +860,7 @@ def render_dashboard(
         wday_lbl = WEEKDAYS_SHORT_VI[dt_obj.weekday()]
         date_lbl = dt_obj.strftime("%d/%m")
         ld_i, lm_i, _ly_i, lleap_i = solar_to_lunar_vi(dt_obj)
-        lunar_lbl = f"ÂL: {ld_i:02d}/{lm_i:02d}{'N' if lleap_i else ''}"
+        lunar_lbl = f"{ld_i:02d}/{lm_i:02d}{'N' if lleap_i else ''}"
         d_code = int(d_codes[d_i]) if d_i < len(d_codes) else 2
         hi = round(d_max[d_i]) if d_i < len(d_max) else temp
         lo = round(d_min[d_i]) if d_i < len(d_min) else temp
