@@ -7,15 +7,35 @@ DASH_PNG="$DIR/dash.png"
 FETCH_DASHBOARD_CMD="$DIR/local/fetch-dashboard.sh"
 LOW_BATTERY_CMD="$DIR/local/low-battery.sh"
 
-REFRESH_SCHEDULE=${REFRESH_SCHEDULE:-"2,32 8-17 * * MON-FRI"}
-FULL_DISPLAY_REFRESH_RATE=${FULL_DISPLAY_REFRESH_RATE:-0}
+REFRESH_SCHEDULE=${REFRESH_SCHEDULE:-"5,35 * * * *"}
+FULL_DISPLAY_REFRESH_RATE=${FULL_DISPLAY_REFRESH_RATE:-6}
 SLEEP_SCREEN_INTERVAL=${SLEEP_SCREEN_INTERVAL:-3600}
+STOP_FRAMEWORK=${STOP_FRAMEWORK:-false}
 RTC=/sys/devices/platform/mxc_rtc.0/wakeup_enable
 
 LOW_BATTERY_REPORTING=${LOW_BATTERY_REPORTING:-false}
 LOW_BATTERY_THRESHOLD_PERCENT=${LOW_BATTERY_THRESHOLD_PERCENT:-10}
 
 num_refresh=0
+
+draw_image() {
+  img_path=$1
+  full_refresh=$2
+
+  if command -v fbink >/dev/null 2>&1; then
+    if [ "$full_refresh" = true ]; then
+      fbink -c -f -g file="$img_path"
+    else
+      fbink -c -g file="$img_path"
+    fi
+  else
+    if [ "$full_refresh" = true ]; then
+      /usr/sbin/eips -f -g "$img_path"
+    else
+      /usr/sbin/eips -g "$img_path"
+    fi
+  fi
+}
 
 init() {
   if [ -z "$TIMEZONE" ] || [ -z "$REFRESH_SCHEDULE" ]; then
@@ -25,23 +45,21 @@ init() {
     exit 1
   fi
 
-  echo "Starting dashboard with $REFRESH_SCHEDULE refresh..."
+  echo "Starting dashboard with $REFRESH_SCHEDULE refresh ($TIMEZONE)..."
 
-  /etc/init.d/framework stop
-  initctl stop webreader >/dev/null 2>&1
+  if [ "$STOP_FRAMEWORK" = true ]; then
+    /etc/init.d/framework stop
+    initctl stop webreader >/dev/null 2>&1
+  fi
+
   echo powersave >/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
   lipc-set-prop com.lab126.powerd preventScreenSaver 1
 }
 
 prepare_sleep() {
   echo "Preparing sleep"
-
-  /usr/sbin/eips -f -g "$DIR/sleeping.png"
-
-  # Give screen time to refresh
+  draw_image "$DIR/sleeping.png" true
   sleep 2
-
-  # Ensure a full screen refresh is triggered after wake from sleep
   num_refresh=$FULL_DISPLAY_REFRESH_RATE
 }
 
@@ -57,15 +75,13 @@ refresh_dashboard() {
     return 1
   fi
 
-  if [ "$num_refresh" -eq "$FULL_DISPLAY_REFRESH_RATE" ]; then
+  if [ "$num_refresh" -ge "$FULL_DISPLAY_REFRESH_RATE" ]; then
     num_refresh=0
-
-    # trigger a full refresh once in every 4 refreshes, to keep the screen clean
     echo "Full screen refresh"
-    /usr/sbin/eips -f -g "$DASH_PNG"
+    draw_image "$DASH_PNG" true
   else
     echo "Partial screen refresh"
-    /usr/sbin/eips -g "$DASH_PNG"
+    draw_image "$DASH_PNG" false
   fi
 
   num_refresh=$((num_refresh + 1))
@@ -88,9 +104,14 @@ rtc_sleep() {
 
   if [ "$DEBUG" = true ]; then
     sleep "$duration"
-  else
-    # shellcheck disable=SC2039
-    [ "$(cat "$RTC")" -eq 0 ] && echo -n "$duration" >"$RTC"
+  elif [ -e "$RTC" ]; then
+    [ "$(cat "$RTC")" -eq 0 ] && printf '%s' "$duration" >"$RTC"
+    echo "mem" >/sys/power/state
+  elif [ -e /dev/rtc1 ]; then
+    rtcwake -d /dev/rtc1 -m no -s "$duration"
+    echo "mem" >/sys/power/state
+  elif [ -e /dev/rtc0 ]; then
+    rtcwake -d /dev/rtc0 -m no -s "$duration"
     echo "mem" >/sys/power/state
   fi
 }
@@ -109,11 +130,8 @@ main_loop() {
       refresh_dashboard
     fi
 
-    # take a bit of time before going to sleep, so this process can be aborted
     sleep 10
-
     echo "Going to $action, next wakeup in ${next_wakeup_secs}s"
-
     rtc_sleep "$next_wakeup_secs"
   done
 }
