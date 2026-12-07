@@ -2,11 +2,16 @@ name: Render Kindle PW3 Dashboard
 
 on:
   schedule:
+    # Chạy tự động mỗi 30 phút (UTC)
     - cron: "*/30 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: render-dashboard
+  cancel-in-progress: true
 
 jobs:
   render:
@@ -34,6 +39,7 @@ jobs:
           DASH_LON: "105.8542"
           DASH_TZ: "Asia/Ho_Chi_Minh"
 
+      # Tùy chọn A: Lưu ảnh thẳng vào nhánh output (hoặc gh-pages) để Kindle tải qua raw/Pages URL
       - name: Publish dashboard.png to output branch
         uses: peaceiris/actions-gh-pages@v4
         with:
@@ -41,3 +47,13 @@ jobs:
           publish_dir: ./output
           publish_branch: gh-pages
           force_orphan: true
+
+      # Tùy chọn B (giống nliu365/kindle-dash): Đẩy lên Cloudflare Workers KV nếu dùng Cloudflare Worker
+      # - name: Upload PNG to Cloudflare KV
+      #   if: ${{ vars.USE_CLOUDFLARE_KV == 'true' }}
+      #   run: |
+      #     curl -fsS -X PUT \
+      #       "https://api.cloudflare.com/client/v4/accounts/${{ secrets.CF_ACCOUNT_ID }}/storage/kv/namespaces/${{ secrets.CF_KV_NAMESPACE_ID }}/values/dashboard.png" \
+      #       -H "Authorization: Bearer ${{ secrets.CF_API_TOKEN }}" \
+      #       -H "Content-Type: image/png" \
+      #       --data-binary @output/dashboard.png
