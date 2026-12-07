@@ -1,4 +1,3 @@
 #!/usr/bin/env sh
-# Fetch a new dashboard image, make sure to output it to "$1".
-# For example:
-"$(dirname "$0")/../xh" -d -q -o "$1" get https://raw.githubusercontent.com/pascalw/kindle-dash/master/example/example.png
+# Tải ảnh dashboard mới nhất từ GitHub Pages của mrjk555/kindle-dash
+"$(dirname "$0")/../xh" -d -q -o "$1" get https://mrjk555.github.io/kindle-dash/dashboard.png
